@@ -13,7 +13,6 @@ module AnonymousPost
 
         alias_method :original_basic_username, :username
         def username
-          return original_basic_username if !SiteSetting.anonymous_post_enabled
           if AnonymousPostHelper.mask_author?(scope, object, force: anonymous_force_mask?)
             AnonymousPostHelper.anon_username
           else
@@ -23,7 +22,6 @@ module AnonymousPost
 
         alias_method :original_basic_name, :name
         def name
-          return original_basic_name if !SiteSetting.anonymous_post_enabled
           if AnonymousPostHelper.mask_author?(scope, object, force: anonymous_force_mask?)
             I18n.t("js.anonymous_post.anonymous_name")
           else
@@ -33,7 +31,6 @@ module AnonymousPost
 
         alias_method :original_basic_avatar_template, :avatar_template
         def avatar_template
-          return original_basic_avatar_template if !SiteSetting.anonymous_post_enabled
           if AnonymousPostHelper.mask_author?(scope, object, force: anonymous_force_mask?)
             AnonymousPostHelper.anonymous_user&.avatar_template || AnonymousPostHelper::ANON_AVATAR_FALLBACK
           else
@@ -67,9 +64,6 @@ module AnonymousPost
       end
 
       # --- BasicPostSerializer: anonymize quoted usernames in cooked HTML ---
-      # NOTE: Using class_eval+alias_method (not add_to_serializer) to avoid Discourse's
-      # plugin-enabled gating, which would exclude `cooked` from JSON when plugin is
-      # disabled in admin, causing toc-processor.js to crash with undefined.includes().
 
       BasicPostSerializer.class_eval do
         alias_method :_original_cooked, :cooked
@@ -98,18 +92,23 @@ module AnonymousPost
 
         alias_method :original_reply_to_user, :reply_to_user
         def reply_to_user
-          result = original_reply_to_user
-          return result if result.nil?
-          return result unless AnonymousPostHelper.hide_real_author?(scope)
+          return original_reply_to_user unless AnonymousPostHelper.hide_real_author?(scope)
 
-          reply_post_number = object.reply_to_post_number
-          return result unless reply_post_number
+          recipient_id = object.reply_to_user_id
+          return unless recipient_id
 
-          reply_post = Post.with_deleted.find_by(topic_id: object.topic_id, post_number: reply_post_number)
-          if AnonymousPostHelper.anonymous_author_post?(reply_post)
-            AnonymousPostHelper.anonymous_user_hash
-          else
-            result
+          if (post_number = object.reply_to_post_number)
+            target = Post.with_deleted.find_by(topic_id: object.topic_id, post_number: post_number)
+            return AnonymousPostHelper.anonymous_user_hash if AnonymousPostHelper.anonymous_author_post?(target)
+            return original_reply_to_user if target&.user_id == recipient_id
+          end
+
+          # У старого ответа может сохраниться адресат без исходного поста.
+          topic = object.topic
+          if topic &&
+             ((topic.user_id == recipient_id && AnonymousPostHelper.anon_topic?(topic)) ||
+               AnonymousPostHelper.user_has_anon_posts_in_topic?(recipient_id, topic.id))
+            return AnonymousPostHelper.anonymous_user_hash
           end
         end
       end
@@ -119,7 +118,6 @@ module AnonymousPost
       PostRevisionSerializer.class_eval do
         alias_method :original_username, :username
         def username
-          return original_username if !SiteSetting.anonymous_post_enabled
           post = Post.find_by(id: object.post_id)
           if AnonymousPostHelper.mask_author?(scope, post, exempt_author: false)
             AnonymousPostHelper.anonymous_user&.username || AnonymousPostHelper.anon_username
@@ -130,7 +128,6 @@ module AnonymousPost
 
         alias_method :original_display_username, :display_username
         def display_username
-          return original_display_username if !SiteSetting.anonymous_post_enabled
           post = Post.find_by(id: object.post_id)
           if AnonymousPostHelper.mask_author?(scope, post, exempt_author: false)
             AnonymousPostHelper.anonymous_user&.name || I18n.t("js.anonymous_post.anonymous_name")
@@ -141,7 +138,6 @@ module AnonymousPost
 
         alias_method :original_avatar_template, :avatar_template
         def avatar_template
-          return original_avatar_template if !SiteSetting.anonymous_post_enabled
           post = Post.find_by(id: object.post_id)
           if AnonymousPostHelper.mask_author?(scope, post, exempt_author: false)
             AnonymousPostHelper.anonymous_user&.avatar_template || AnonymousPostHelper::ANON_AVATAR_FALLBACK

@@ -7,7 +7,6 @@ module AnonymousPost
       # Uses register_modifier to filter at SQL level, before topics.to_a is called
       # in create_list. This is more reliable than post-filtering the loaded Array.
       plugin.register_modifier(:topic_query_create_list_topics) do |topics, options, topic_query|
-        next topics unless SiteSetting.anonymous_post_enabled
         next topics unless options[:filter] == :user_topics
 
         guardian = topic_query.instance_variable_get(:@guardian)
@@ -24,14 +23,19 @@ module AnonymousPost
         )
       end
 
+      user_filter = Search.advanced_filters.fetch(/\Auser:(.+)\z/i)
+      original_user_filter = user_filter.fetch(:block)
+      user_filter[:block] = proc do |posts, match|
+        filtered_posts = instance_exec(posts, match, &original_user_filter) || posts
+        AnonymousPostHelper.without_anonymous_authors(filtered_posts, @guardian)
+      end
+
       # --- Search: exclude anonymous posts from @username searches ---
 
       Search.class_eval do
         alias_method :original_execute, :execute
         def execute(readonly_mode: Discourse.readonly_mode?)
           results = original_execute(readonly_mode: readonly_mode)
-          return results if !SiteSetting.anonymous_post_enabled
-
           begin
             # Detect user-scoped search: either via search_context or @username in search term
             # @clean_term is the raw unprocessed search input (set in initialize before prepare_data)
